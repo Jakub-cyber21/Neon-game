@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <title>Neon Space Defender</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: 'Courier New', Courier, monospace;
+            touch-action: none; /* Blokuje gesty na mobile */
+        }
+        canvas {
+            display: block;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #fff;
+            font-size: 20px;
+            pointer-events: none;
+            text-shadow: 0 0 10px #0ff;
+        }
+        #start-screen {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            text-align: center;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 40px;
+            border: 2px solid #0ff;
+            box-shadow: 0 0 20px #0ff;
+            cursor: pointer;
+        }
+        h1 { margin: 0 0 10px 0; font-size: 40px; text-transform: uppercase; color: #0ff; }
+        p { font-size: 18px; color: #aaa; }
+        .blink { animation: blinker 1s linear infinite; }
+        @keyframes blinker { 50% { opacity: 0; } }
+    </style>
+</head>
+<body>
+
+<div id="ui">WYNIK: <span id="scoreEl">0</span></div>
+<div id="start-screen">
+    <h1>Neon Defender</h1>
+    <p>Sterowanie: Myszka</p>
+    <p>Kliknij, aby strzelać</p>
+    <p class="blink">>>> KLIKNIJ BY ZACZĄĆ <<<</p>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('scoreEl');
+    const startScreen = document.getElementById('start-screen');
+
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    // --- Konfiguracja Gry ---
+    let score = 0;
+    let gameActive = false;
+    let animationId;
+    let frames = 0;
+
+    // --- Klasy ---
+
+    class Player {
+        constructor() {
+            this.velocity = { x: 0, y: 0 };
+            this.rotation = 0;
+            this.opacity = 1;
+            
+            const image = new Image();
+            // Generujemy statek kodem, żeby nie ładować zewnętrznych grafik
+            this.image = this.createShipTexture();
+            this.width = 40;
+            this.height = 40;
+            this.position = {
+                x: canvas.width / 2 - this.width / 2,
+                y: canvas.height - 100
+            };
+        }
+
+        createShipTexture() {
+            const c = document.createElement('canvas');
+            c.width = 40; c.height = 40;
+            const cx = c.getContext('2d');
+            cx.beginPath();
+            cx.moveTo(20, 0);
+            cx.lineTo(40, 40);
+            cx.lineTo(20, 30);
+            cx.lineTo(0, 40);
+            cx.closePath();
+            cx.fillStyle = '#0ff';
+            cx.fill();
+            cx.shadowBlur = 15;
+            cx.shadowColor = '#0ff';
+            cx.stroke();
+            return c;
+        }
+
+        draw() {
+            ctx.save();
+            ctx.globalAlpha = this.opacity;
+            ctx.translate(this.position.x + this.width/2, this.position.y + this.height/2);
+            ctx.rotate(this.rotation);
+            ctx.drawImage(this.image, -this.width/2, -this.height/2);
+            ctx.restore();
+        }
+
+        update(mousePos) {
+            if (mousePos) {
+                // Płynne podążanie za myszką
+                const targetX = mousePos.x - this.width / 2;
+                this.position.x += (targetX - this.position.x) * 0.1;
+                
+                // Lekki przechył przy ruchu
+                this.rotation = (targetX - this.position.x) * 0.002;
+            }
+            this.draw();
+        }
+    }
+
+    class Projectile {
+        constructor({ position, velocity }) {
+            this.position = position;
+            this.velocity = velocity;
+            this.radius = 4;
+        }
+
+        draw() {
+            ctx.beginPath();
+            ctx.arc(this.position.x, this.position.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = '#fff';
+            ctx.fill();
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = '#fff';
+            ctx.closePath();
+        }
+
+        update() {
+            this.draw();
+            this.position.x += this.velocity.x;
+            this.position.y += this.velocity.y;
+        }
+    }
+
+    class Particle {
+        constructor({ position, velocity, radius, color, fades }) {
+            this.position = position;
+            this.velocity = velocity;
+            this.radius = radius;
+            this.color = color;
+            this.opacity = 1;
+            this.fades = fades;
+        }
+
+        draw() {
+            ctx.save();
+            ctx.globalAlpha = this.opacity;
+            ctx.beginPath();
+            ctx.arc(this.position.x, this.position.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.color;
+            ctx.fill();
+            ctx.restore();
+        }
+
+        update() {
+            this.draw();
+            this.velocity.x *= 0.95; // Tarcie
+            this.velocity.y *= 0.95;
+            this.position.x += this.velocity.x;
+            this.position.y += this.velocity.y;
+            if (this.fades) this.opacity -= 0.01;
+        }
+    }
+
+    class Enemy {
+        constructor() {
+            this.velocity = { x: 0, y: (Math.random() * 2) + 1 }; // Losowa prędkość
+            this.radius = (Math.random() * 20) + 15;
+            this.position = {
+                x: Math.random() * (canvas.width - this.radius * 2) + this.radius,
+                y: -this.radius // Start poza ekranem
+            };
+            this.color = `hsl(${Math.random() * 360}, 50%, 50%)`;
+            this.angle = 0;
+            this.spin = (Math.random() - 0.5) * 0.1;
+        }
+
+        draw() {
+            ctx.save();
+            ctx.translate(this.position.x, this.position.y);
+            ctx.rotate(this.angle);
+            ctx.beginPath();
+            // Rysowanie heksagonu
+            for (let i = 0; i < 6; i++) {
+                ctx.lineTo(this.radius * Math.cos(i * Math.PI / 3), this.radius * Math.sin(i * Math.PI / 3));
+            }
+            ctx.closePath();
+            ctx.strokeStyle = this.color;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = this.color;
+            
+            // Środek
+            ctx.beginPath();
+            ctx.arc(0, 0, this.radius * 0.4, 0, Math.PI*2);
+            ctx.fillStyle = this.color;
+            ctx.fill();
+            
+            ctx.restore();
+        }
+
+        update() {
+            this.draw();
+            this.position.y += this.velocity.y;
+            this.angle += this.spin;
+        }
+    }
+
+    // --- Stan Gry ---
+    const player = new Player();
+    const projectiles = [];
+    const enemies = [];
+    const particles = [];
+    let mouse = { x: canvas.width / 2, y: canvas.height / 2 };
+
+    // --- Input ---
+    window.addEventListener('mousemove', (event) => {
+        mouse.x = event.clientX;
+        mouse.y = event.clientY;
+    });
+
+    window.addEventListener('click', () => {
+        if (!gameActive) {
+            initGame();
+        } else {
+            // Strzelanie
+            projectiles.push(new Projectile({
+                position: { x: player.position.x + player.width / 2, y: player.position.y },
+                velocity: { x: 0, y: -10 }
+            }));
+            
+            // Efekt odrzutu (cząsteczki przy strzale)
+             for (let i = 0; i < 5; i++) {
+                particles.push(new Particle({
+                    position: { x: player.position.x + player.width/2, y: player.position.y + 10 },
+                    velocity: { x: (Math.random() - 0.5), y: (Math.random() * 2) },
+                    radius: Math.random() * 2,
+                    color: '#0ff',
+                    fades: true
+                }));
+            }
+        }
+    });
+
+    window.addEventListener('resize', () => {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        player.position.y = canvas.height - 100;
+    });
+
+    // --- Funkcje Pomocnicze ---
+    function createExplosion(object, color) {
+        for (let i = 0; i < 15; i++) {
+            particles.push(new Particle({
+                position: { x: object.position.x, y: object.position.y },
+                velocity: { x: (Math.random() - 0.5) * 8, y: (Math.random() - 0.5) * 8 },
+                radius: Math.random() * 3,
+                color: color || '#fff',
+                fades: true
+            }));
+        }
+    }
+
+    function initGame() {
+        gameActive = true;
+        score = 0;
+        scoreEl.innerHTML = score;
+        startScreen.style.display = 'none';
+        projectiles.length = 0;
+        enemies.length = 0;
+        particles.length = 0;
+        player.position.x = canvas.width / 2;
+        animate();
+    }
+
+    function gameOver() {
+        gameActive = false;
+        cancelAnimationFrame(animationId);
+        startScreen.style.display = 'block';
+        startScreen.querySelector('h1').innerText = "GAME OVER";
+        startScreen.querySelector('.blink').innerText = "KLIKNIJ BY ZAGRAĆ PONOWNIE";
+    }
+
+    // --- Pętla Gry ---
+    function animate() {
+        if (!gameActive) return;
+        animationId = requestAnimationFrame(animate);
+        
+        // Efekt smugi (motion blur)
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.15)'; 
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        player.update(mouse);
+
+        // Obsługa Cząsteczek
+        particles.forEach((particle, index) => {
+            if (particle.opacity <= 0) {
+                particles.splice(index, 1);
+            } else {
+                particle.update();
+            }
+        });
+
+        // Obsługa Pocisków
+        projectiles.forEach((projectile, index) => {
+            if (projectile.position.y + projectile.radius < 0) {
+                setTimeout(() => { projectiles.splice(index, 1); }, 0);
+            } else {
+                projectile.update();
+            }
+        });
+
+        // Spawnowanie Wrogów
+        if (frames % 40 === 0) { // Co 40 klatek
+            enemies.push(new Enemy());
+        }
+
+        // Obsługa Wrogów i Kolizji
+        enemies.forEach((enemy, index) => {
+            enemy.update();
+
+            // Koniec gry (wróg dotyka gracza)
+            const distPlayer = Math.hypot(player.position.x + player.width/2 - enemy.position.x, player.position.y + player.height/2 - enemy.position.y);
+            if (distPlayer - enemy.radius - 10 < 1) {
+                createExplosion(player, '#0ff'); // Wybuch gracza
+                gameOver();
+            }
+
+            // Usunięcie wroga poza ekranem
+            if (enemy.position.y - enemy.radius > canvas.height) {
+                enemies.splice(index, 1);
+                // Kara za przepuszczenie? Opcjonalne.
+            }
+
+            // Kolizja Pocisk - Wróg
+            projectiles.forEach((projectile, pIndex) => {
+                const dist = Math.hypot(projectile.position.x - enemy.position.x, projectile.position.y - enemy.position.y);
+                
+                // Wykrycie trafienia
+                if (dist - enemy.radius - projectile.radius < 1) {
+                    
+                    // Efekt cząsteczkowy wybuchu
+                    createExplosion(enemy, enemy.color);
+
+                    // Zwiększenie wyniku
+                    score += 100;
+                    scoreEl.innerHTML = score;
+
+                    // Usuń pocisk i wroga
+                    setTimeout(() => {
+                        enemies.splice(index, 1);
+                        projectiles.splice(pIndex, 1);
+                    }, 0);
+                }
+            });
+        });
+
+        frames++;
+    }
+</script>
+</body>
+</html>
